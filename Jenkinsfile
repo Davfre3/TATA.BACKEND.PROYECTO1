@@ -102,6 +102,7 @@ pipeline {
           script {
             def status = sh(
               script: '''
+                set +e
                 export PATH="$PATH:$SONAR_SCANNER_PATH"
                 dotnet-sonarscanner end /d:sonar.token="$SONAR_TOKEN" > sonar-end.log 2>&1
                 EXIT=$?
