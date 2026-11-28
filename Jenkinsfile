@@ -1,0 +1,124 @@
+pipeline {
+  agent any
+
+  options {
+    disableConcurrentBuilds()
+    timestamps()
+  }
+
+  environment {
+    AWS_REGION   = 'us-east-2'
+    ECR_BACKEND  = '520526794384.dkr.ecr.us-east-2.amazonaws.com/sli-backend'
+    ECS_CLUSTER  = 'sli-cluster'
+    ECS_SERVICE  = 'sli-app'
+    SONAR_SCANNER_PATH = "${env.HOME}/.dotnet/tools"
+  }
+
+  stages {
+    stage('Restore') {
+      steps {
+        sh 'dotnet restore TATA.BACKEND.PROYECTO1.sln'
+      }
+    }
+
+    stage('SonarCloud: begin') {
+      steps {
+        withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
+          sh '''
+            export PATH="$PATH:$SONAR_SCANNER_PATH"
+            dotnet tool install --global dotnet-sonarscanner --version 9.* || true
+          '''
+          script {
+            // En PR: datos de pull request (Quality Gate falla el pipeline, nunca despliega).
+            // En master: analisis normal de rama.
+            def prArgs = env.CHANGE_ID
+              ? "/d:sonar.pullrequest.key=${env.CHANGE_ID} /d:sonar.pullrequest.branch=${env.CHANGE_BRANCH} /d:sonar.pullrequest.base=${env.CHANGE_TARGET}"
+              : "/d:sonar.branch.name=${env.BRANCH_NAME}"
+            sh """
+              export PATH="\$PATH:${SONAR_SCANNER_PATH}"
+              dotnet-sonarscanner begin \
+                /k:"eduvm107_TATA.BACKEND.PROYECTO1" \
+                /o:"eduvm107" \
+                /d:sonar.host.url="https://sonarcloud.io" \
+                /d:sonar.token="${SONAR_TOKEN}" \
+                /d:sonar.cs.opencover.reportsPaths="**/coverage.opencover.xml" \
+                /d:sonar.qualitygate.wait=true \
+                ${prArgs}
+            """
+          }
+        }
+      }
+    }
+
+    stage('Build') {
+      steps {
+        sh 'dotnet build TATA.BACKEND.PROYECTO1.sln -c Release --no-restore'
+      }
+    }
+
+    stage('Test (con cobertura)') {
+      steps {
+        sh '''
+          dotnet test TATA.BACKEND.PROYECTO1.sln -c Release --no-build \
+            --settings TATA.BACKEND.PROYECTO1.Tests/coverlet.runsettings \
+            --collect:"XPlat Code Coverage" \
+            --logger trx \
+            --results-directory TestResults
+        '''
+      }
+      post {
+        always {
+          junit testResults: 'TestResults/*.trx', allowEmptyResults: true
+        }
+      }
+    }
+
+    stage('SonarCloud: end (Quality Gate)') {
+      // Si el Quality Gate falla, waitForQualityGate (sonar.qualitygate.wait=true en el
+      // begin) hace que este paso termine en error y el pipeline completo aborte: un PR
+      // nunca llega a las etapas de despliegue de abajo.
+      steps {
+        withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
+          sh '''
+            export PATH="$PATH:$SONAR_SCANNER_PATH"
+            dotnet-sonarscanner end /d:sonar.token="$SONAR_TOKEN"
+          '''
+        }
+      }
+    }
+
+    stage('Docker build + push a ECR (solo master)') {
+      when { branch 'master' }
+      steps {
+        script {
+          env.IMAGE_TAG = "v${new Date().format('yyyyMMdd')}-${env.GIT_COMMIT.take(7)}"
+        }
+        sh """
+          aws ecr get-login-password --region ${AWS_REGION} \
+            | docker login --username AWS --password-stdin ${ECR_BACKEND.split('/')[0]}
+          docker build -t ${ECR_BACKEND}:${IMAGE_TAG} -t ${ECR_BACKEND}:latest .
+          docker push ${ECR_BACKEND}:${IMAGE_TAG}
+          docker push ${ECR_BACKEND}:latest
+        """
+      }
+    }
+
+    stage('Deploy a ECS (solo master)') {
+      when { branch 'master' }
+      steps {
+        sh """
+          aws ecs update-service --cluster ${ECS_CLUSTER} --service ${ECS_SERVICE} \
+            --force-new-deployment --region ${AWS_REGION}
+          aws ecs wait services-stable --cluster ${ECS_CLUSTER} --services ${ECS_SERVICE} \
+            --region ${AWS_REGION}
+        """
+      }
+    }
+  }
+
+  post {
+    always {
+      cleanWs()
+    }
+  }
+}
