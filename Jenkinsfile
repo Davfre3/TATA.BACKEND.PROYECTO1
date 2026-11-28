@@ -75,7 +75,9 @@ pipeline {
       }
       post {
         always {
-          junit testResults: 'TestResults/*.trx', allowEmptyResults: true
+          // El plugin JUnit no esta instalado en este Jenkins (solo los resultados
+          // .trx quedan archivados; no se muestra el resumen grafico de pruebas).
+          archiveArtifacts artifacts: 'TestResults/*.trx', allowEmptyArchive: true
         }
       }
     }
@@ -148,7 +150,9 @@ pipeline {
 
   post {
     always {
-      cleanWs()
+      // El plugin Workspace Cleanup no esta instalado; deleteDir() es un paso
+      // nativo de Pipeline (no necesita plugin) y hace lo mismo.
+      deleteDir()
     }
   }
 }
