@@ -7,11 +7,12 @@ pipeline {
   }
 
   environment {
-    AWS_REGION   = 'us-east-2'
-    ECR_BACKEND  = '520526794384.dkr.ecr.us-east-2.amazonaws.com/sli-backend'
-    ECS_CLUSTER  = 'sli-cluster'
-    ECS_SERVICE  = 'sli-app'
-    SONAR_SCANNER_PATH = "${env.HOME}/.dotnet/tools"
+    AWS_REGION          = 'us-east-2'
+    ECR_BACKEND         = '520526794384.dkr.ecr.us-east-2.amazonaws.com/sli-backend'
+    ECS_CLUSTER         = 'sli-cluster'
+    ECS_SERVICE         = 'sli-app'
+    ECS_TASKDEF_FAMILY  = 'sli-app'
+    SONAR_SCANNER_PATH  = "${env.HOME}/.dotnet/tools"
   }
 
   stages {
@@ -26,11 +27,16 @@ pipeline {
         withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
           sh '''
             export PATH="$PATH:$SONAR_SCANNER_PATH"
-            dotnet tool install --global dotnet-sonarscanner --version 9.* || true
+            dotnet tool install --global dotnet-sonarscanner \
+              || dotnet tool update --global dotnet-sonarscanner
           '''
           script {
             // En PR: datos de pull request (Quality Gate falla el pipeline, nunca despliega).
             // En master: analisis normal de rama.
+            // El Quality Gate se espera por POLLING del propio scanner (sonar.qualitygate.wait
+            // + timeout), NO con el step waitForQualityGate de Jenkins: ese depende de que
+            // SonarCloud llame de vuelta a un webhook de Jenkins, y este Jenkins no es
+            // alcanzable desde internet (SG solo abierto a la IP del profesor/alumno).
             def prArgs = env.CHANGE_ID
               ? "/d:sonar.pullrequest.key=${env.CHANGE_ID} /d:sonar.pullrequest.branch=${env.CHANGE_BRANCH} /d:sonar.pullrequest.base=${env.CHANGE_TARGET}"
               : "/d:sonar.branch.name=${env.BRANCH_NAME}"
@@ -43,6 +49,7 @@ pipeline {
                 /d:sonar.token="${SONAR_TOKEN}" \
                 /d:sonar.cs.opencover.reportsPaths="**/coverage.opencover.xml" \
                 /d:sonar.qualitygate.wait=true \
+                /d:sonar.qualitygate.timeout=300 \
                 ${prArgs}
             """
           }
@@ -104,11 +111,30 @@ pipeline {
     }
 
     stage('Deploy a ECS (solo master)') {
+      // Registra una revision NUEVA de la task definition con la imagen recien
+      // publicada y apunta el servicio a esa revision. No se toca el tag ":latest"
+      // de ECR para el despliegue (si se necesitara ":latest" para otra cosa,
+      // sigue intacto); el rollback (Jenkinsfile.rollback) reutiliza estas mismas
+      // revisiones por numero/tag, nunca mueve tags en ECR.
       when { branch 'master' }
       steps {
         sh """
+          aws ecs describe-task-definition --task-definition ${ECS_TASKDEF_FAMILY} \
+            --region ${AWS_REGION} --query 'taskDefinition' > taskdef.json
+
+          jq --arg IMG "${ECR_BACKEND}:${IMAGE_TAG}" \
+            '.containerDefinitions = (.containerDefinitions | map(if .name == "api" then .image = \$IMG else . end))
+             | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' \
+            taskdef.json > taskdef-new.json
+
+          NEW_TD_ARN=\$(aws ecs register-task-definition --region ${AWS_REGION} \
+            --cli-input-json file://taskdef-new.json \
+            --query 'taskDefinition.taskDefinitionArn' --output text)
+
+          echo "Nueva revision registrada: \$NEW_TD_ARN"
+
           aws ecs update-service --cluster ${ECS_CLUSTER} --service ${ECS_SERVICE} \
-            --force-new-deployment --region ${AWS_REGION}
+            --task-definition "\$NEW_TD_ARN" --force-new-deployment --region ${AWS_REGION}
           aws ecs wait services-stable --cluster ${ECS_CLUSTER} --services ${ECS_SERVICE} \
             --region ${AWS_REGION}
         """
