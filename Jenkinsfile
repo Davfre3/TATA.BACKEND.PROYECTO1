@@ -98,7 +98,11 @@ pipeline {
       when { branch 'master' }
       steps {
         script {
-          env.IMAGE_TAG = "v${new Date().format('yyyyMMdd')}-${env.GIT_COMMIT.take(7)}"
+          // Incluye la hora (no solo la fecha): si se despliega dos veces el mismo
+          // dia, el orden de "previous" en el rollback no puede depender del sha
+          // (que no tiene orden cronologico).
+          def now = new Date()
+          env.IMAGE_TAG = "v${now.format('yyyyMMdd')}T${now.format('HHmm')}-${env.GIT_COMMIT.take(7)}"
         }
         sh """
           aws ecr get-login-password --region ${AWS_REGION} \
