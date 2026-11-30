@@ -175,6 +175,10 @@ pipeline {
             --task-definition "\$NEW_TD_ARN" --force-new-deployment --region ${AWS_REGION}
           aws ecs wait services-stable --cluster ${ECS_CLUSTER} --services ${ECS_SERVICE} \
             --region ${AWS_REGION}
+
+          # Punto en el dashboard sli-observabilidad (panel "Versiones desplegadas")
+          aws cloudwatch put-metric-data --region ${AWS_REGION} --namespace SLI/Deploy \
+            --metric-name Deploy --dimensions Componente=backend,Version=${IMAGE_TAG} --value 1
         """
       }
     }
