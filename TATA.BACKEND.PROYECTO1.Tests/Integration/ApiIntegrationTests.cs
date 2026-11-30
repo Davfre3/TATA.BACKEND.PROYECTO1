@@ -34,6 +34,19 @@ public class ApiIntegrationTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Health_SinAPP_VERSION_DevuelveDev()
+    {
+        // En ECS, APP_VERSION lo fija el stage de deploy de Jenkins con el tag
+        // de la imagen; sin esa variable (local, pruebas) cae a "dev".
+        var client = _factory.CreateClient();
+
+        var response = await client.GetAsync("/health");
+
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("dev", body.GetProperty("version").GetString());
+    }
+
+    [Fact]
     public async Task Login_ConCredencialesDelSeeder_DevuelveToken()
     {
         var client = _factory.CreateClient();

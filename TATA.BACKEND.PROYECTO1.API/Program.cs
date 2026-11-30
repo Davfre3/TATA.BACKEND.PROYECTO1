@@ -230,7 +230,7 @@ app.UseCors("AllowQuasarApp");
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
+app.MapGet("/health", () => Results.Ok(new { status = "healthy", version = app.Configuration["APP_VERSION"] ?? "dev" }));
 
 app.MapControllers();
 

@@ -156,8 +156,12 @@ pipeline {
           aws ecs describe-task-definition --task-definition ${ECS_TASKDEF_FAMILY} \
             --region ${AWS_REGION} --query 'taskDefinition' > taskdef.json
 
-          jq --arg IMG "${ECR_BACKEND}:${IMAGE_TAG}" \
-            '.containerDefinitions = (.containerDefinitions | map(if .name == "api" then .image = \$IMG else . end))
+          jq --arg IMG "${ECR_BACKEND}:${IMAGE_TAG}" --arg VER "${IMAGE_TAG}" \
+            '.containerDefinitions = (.containerDefinitions | map(
+               if .name == "api" then
+                 .image = \$IMG
+                 | .environment = ((.environment // []) | map(select(.name != "APP_VERSION")) + [{"name": "APP_VERSION", "value": \$VER}])
+               else . end))
              | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' \
             taskdef.json > taskdef-new.json
 
